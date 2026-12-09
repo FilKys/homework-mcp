@@ -22,6 +22,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from specserver.health import health_payload
+from specserver.pack import pack_payload
 from specserver.paths import Outcome, resolve_project
 from specserver.search import search_payload
 
@@ -107,6 +108,71 @@ def create_app(work_root: str | None = None) -> Starlette:
             return resolved
         name, path = resolved
         return await anyio.to_thread.run_sync(search_payload, query, kind, path, name)
+
+    @mcp.tool()
+    async def story_pack(
+        feature: Annotated[
+            str,
+            Field(
+                description=(
+                    "Feature number (003) or 'number-name' (003-story-pack); "
+                    "looked up in specs/ of the resolved project. Required."
+                )
+            ),
+        ],
+        story: Annotated[
+            str | None,
+            Field(
+                description=(
+                    "Optional story id, e.g. US1; returns the story pack "
+                    "with acceptance scenarios and tasks."
+                )
+            ),
+        ] = None,
+        requirement: Annotated[
+            str | None,
+            Field(
+                description=(
+                    "Optional requirement id, e.g. FR-003; returns the "
+                    "requirement pack with related stories."
+                )
+            ),
+        ] = None,
+        criterion: Annotated[
+            str | None,
+            Field(
+                description=(
+                    "Optional success criterion id, e.g. SC-001; returns "
+                    "the criterion pack with related stories."
+                )
+            ),
+        ] = None,
+        task: Annotated[
+            str | None,
+            Field(
+                description=(
+                    "Optional task id, e.g. T012; returns the task pack; selected over story, "
+                    "requirement and criterion when several are given."
+                )
+            ),
+        ] = None,
+        project: Annotated[
+            str | None,
+            Field(
+                description=(
+                    "Relative project path inside the work root, resolved like the `projects` tool."
+                )
+            ),
+        ] = None,
+    ) -> dict[str, Any]:
+        """Outline of a feature or one story/requirement/criterion/task pack in one call."""
+        resolved = _resolve_selection(project, root)
+        if isinstance(resolved, dict):
+            return resolved
+        name, path = resolved
+        return await anyio.to_thread.run_sync(
+            pack_payload, feature, story, requirement, criterion, task, path, name
+        )
 
     # Build the FastMCP streamable app once (creates the session manager),
     # then serve its raw ASGI handler at exactly /mcp so the path is not
