@@ -11,3 +11,4 @@ MCP для IDE-агента: поиск по Spec Kit, пакет одной и�
 3. Живость: `curl -s http://127.0.0.1:8080/health` → `{"status":"ok"}`.
 4. Разрешённый корень задаётся переменной окружения `WORK_ROOT` (по умолчанию `/work`).
 5. Инструмент `projects` выбирает или перечисляет проекты со спецификациями (каталоги с `specs/` или `.specify/`); только чтение.
+6. Инструмент `spec_search` ищет по документам Spec Kit: `query` (номер фичи, «номер-имя» или слова), `kind` (`spec`, `plan`, `tasks`, `contract`, `checklist`, `constitution`, `open_questions`), `project` (относительный путь, как у `projects`); лимит — 20 находок. `{"query": "001"}` — документы фичи 001, `{"kind": "open_questions"}` — строки с `[NEEDS CLARIFICATION]`.

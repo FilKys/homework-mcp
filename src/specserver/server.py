@@ -12,15 +12,18 @@ import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
+import anyio
 from mcp.server.fastmcp import FastMCP
+from pydantic import Field
 from starlette.applications import Starlette
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from specserver.health import health_payload
 from specserver.paths import Outcome, resolve_project
+from specserver.search import search_payload
 
 SESSION_HEADER = "mcp-session-id"
 
@@ -33,13 +36,12 @@ def _selected_name(path: Path | None, resolved_root: Path) -> str:
     return str(path.relative_to(resolved_root))
 
 
-def _resolve_payload(project: str | None, root: str) -> dict[str, Any]:
-    resolved_root = Path(root).resolve()
+def _resolve_selection(project: str | None, root: str) -> dict[str, Any] | tuple[str, Path]:
+    """Contract refusal payload, or (display name, project path) when SELECTED."""
     resolution = resolve_project(project, Path(root))
     match resolution.outcome:
         case Outcome.SELECTED:
-            name = _selected_name(resolution.path, resolved_root)
-            return {"selected": name, "projects": [name]}
+            return _selected_name(resolution.path, Path(root).resolve()), resolution.path
         case Outcome.AMBIGUOUS:
             return {"ambiguous": True, "projects": sorted(resolution.candidates)}
         case Outcome.NO_PROJECTS:
@@ -50,15 +52,61 @@ def _resolve_payload(project: str | None, root: str) -> dict[str, Any]:
             return {"error": "outside_root"}
 
 
+def _resolve_payload(project: str | None, root: str) -> dict[str, Any]:
+    resolved = _resolve_selection(project, root)
+    if isinstance(resolved, dict):
+        return resolved
+    name, _path = resolved
+    return {"selected": name, "projects": [name]}
+
+
 def create_app(work_root: str | None = None) -> Starlette:
     mcp = FastMCP("specserver")
+    root = work_root or os.environ.get("WORK_ROOT", "/work")
 
     @mcp.tool()
     async def projects(
         project: str | None = None,
     ) -> dict[str, Any]:
         """Resolve the project root or pick a project by relative name."""
-        return _resolve_payload(project, work_root or os.environ.get("WORK_ROOT", "/work"))
+        return _resolve_payload(project, root)
+
+    @mcp.tool()
+    async def spec_search(
+        query: Annotated[
+            str | None,
+            Field(
+                description=(
+                    "Search terms: a feature number (001), 'number-name' (001-demo), or words. "
+                    "All words must appear on one line, case-insensitive. "
+                    "May be omitted only with kind=open_questions."
+                )
+            ),
+        ] = None,
+        kind: Annotated[
+            str | None,
+            Field(
+                description=(
+                    "Optional document kind filter: spec, plan, tasks, contract, "
+                    "checklist, constitution, open_questions."
+                )
+            ),
+        ] = None,
+        project: Annotated[
+            str | None,
+            Field(
+                description=(
+                    "Relative project path inside the work root, resolved like the `projects` tool."
+                )
+            ),
+        ] = None,
+    ) -> dict[str, Any]:
+        """Search Spec Kit docs of the resolved project; up to 20 hits, `truncated` flags more."""
+        resolved = _resolve_selection(project, root)
+        if isinstance(resolved, dict):
+            return resolved
+        name, path = resolved
+        return await anyio.to_thread.run_sync(search_payload, query, kind, path, name)
 
     # Build the FastMCP streamable app once (creates the session manager),
     # then serve its raw ASGI handler at exactly /mcp so the path is not
