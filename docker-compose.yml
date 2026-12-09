@@ -1,0 +1,9 @@
+services:
+  specserver:
+    build: .
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      WORK_ROOT: /work
+    volumes:
+      - ./work:/work
