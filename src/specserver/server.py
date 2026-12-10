@@ -24,6 +24,7 @@ from starlette.routing import Route
 from specserver.health import health_payload
 from specserver.pack import pack_payload
 from specserver.paths import Outcome, resolve_project
+from specserver.queue import queue_payload
 from specserver.search import search_payload
 
 SESSION_HEADER = "mcp-session-id"
@@ -173,6 +174,34 @@ def create_app(work_root: str | None = None) -> Starlette:
         return await anyio.to_thread.run_sync(
             pack_payload, feature, story, requirement, criterion, task, path, name
         )
+
+    @mcp.tool()
+    async def next_tasks(
+        feature: Annotated[
+            str | None,
+            Field(
+                description=(
+                    "Feature number (004), 'number-name' (004-next-tasks), or empty/omitted "
+                    "to take the current branch of the resolved project. "
+                    "The branch must look like 'number-name'."
+                )
+            ),
+        ] = None,
+        project: Annotated[
+            str | None,
+            Field(
+                description=(
+                    "Relative project path inside the work root, resolved like the `projects` tool."
+                )
+            ),
+        ] = None,
+    ) -> dict[str, Any]:
+        """Queue of open, unblocked tasks of a feature, in one call."""
+        resolved = _resolve_selection(project, root)
+        if isinstance(resolved, dict):
+            return resolved
+        name, path = resolved
+        return await anyio.to_thread.run_sync(queue_payload, feature, path, name)
 
     # Build the FastMCP streamable app once (creates the session manager),
     # then serve its raw ASGI handler at exactly /mcp so the path is not
