@@ -8,6 +8,7 @@ propagate nested lifespans. Liveness is GET /health only.
 
 from __future__ import annotations
 
+import asyncio
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -26,8 +27,17 @@ from specserver.pack import pack_payload
 from specserver.paths import Outcome, resolve_project
 from specserver.queue import queue_payload
 from specserver.search import search_payload
+from specserver.store import (
+    InvalidSlotError,
+    StoreOutcome,
+    import_files,
+    init_slot,
+    validate_name,
+)
 
 SESSION_HEADER = "mcp-session-id"
+
+_INVALID_SLOT_MESSAGE = "имя слота: один сегмент без / и .."
 
 
 def _selected_name(path: Path | None, resolved_root: Path) -> str:
@@ -62,9 +72,45 @@ def _resolve_payload(project: str | None, root: str) -> dict[str, Any]:
     return {"selected": name, "projects": [name]}
 
 
+def _slot_error(result: Any, slot_name: str) -> dict[str, Any] | None:
+    """Map a StoreResult outcome to a contract error payload, or None on success."""
+    outcome = result.outcome
+    if outcome in (StoreOutcome.CREATED, StoreOutcome.IMPORTED):
+        return None
+    if outcome is StoreOutcome.ALREADY_INITIALIZED:
+        return {"error": "already_initialized", "slot": slot_name}
+    if outcome is StoreOutcome.INVALID_SLOT:
+        return {"error": "invalid_slot", "message": _INVALID_SLOT_MESSAGE}
+    if outcome is StoreOutcome.OUTSIDE_ROOT:
+        return {"error": "outside_root"}
+    if outcome in (
+        StoreOutcome.INVALID_PATH,
+        StoreOutcome.EMPTY_FILES,
+        StoreOutcome.DUPLICATE_PATH,
+        StoreOutcome.TOO_LARGE,
+    ):
+        payload: dict[str, Any] = {"error": outcome.value}
+        if outcome is not StoreOutcome.EMPTY_FILES and result.path is not None:
+            payload["path"] = result.path
+        return payload
+    return {"error": "write_failed", "message": "slot write failed"}
+
+
 def create_app(work_root: str | None = None) -> Starlette:
     mcp = FastMCP("specserver")
     root = work_root or os.environ.get("WORK_ROOT", "/work")
+    skeleton = Path(os.environ.get("SPECKIT_SKELETON", "/opt/speckit-skeleton"))
+    slot_locks: dict[str, asyncio.Lock] = {}
+
+    def _check_slot(slot: str) -> tuple[dict[str, Any] | None, Path | None]:
+        """Contract refusal payload and canonical path for a slot name."""
+        try:
+            resolved = validate_name(Path(root), slot)
+        except InvalidSlotError as exc:
+            if exc.outcome is StoreOutcome.OUTSIDE_ROOT:
+                return {"error": "outside_root"}, None
+            return {"error": "invalid_slot", "message": _INVALID_SLOT_MESSAGE}, None
+        return None, resolved
 
     @mcp.tool()
     async def projects(
@@ -202,6 +248,64 @@ def create_app(work_root: str | None = None) -> Starlette:
             return resolved
         name, path = resolved
         return await anyio.to_thread.run_sync(queue_payload, feature, path, name)
+
+    @mcp.tool()
+    async def project_init(
+        slot: Annotated[
+            str,
+            Field(
+                description=(
+                    "Single-segment slot name; creates <slot>/ with the Spec Kit skeleton."
+                )
+            ),
+        ],
+    ) -> dict[str, Any]:
+        """Initialize a slot with the Spec Kit skeleton (.specify/ and specs/)."""
+        refusal, resolved = _check_slot(slot)
+        if refusal is not None or resolved is None:
+            return refusal or {}
+        lock = slot_locks.setdefault(str(resolved), asyncio.Lock())
+        if lock.locked():
+            return {"error": "busy"}
+        async with lock:
+            result = await anyio.to_thread.run_sync(init_slot, Path(root), slot, skeleton)
+        error = _slot_error(result, slot)
+        if error is not None:
+            return error
+        return {"selected": slot, "initialized": True, "written": list(result.written)}
+
+    @mcp.tool()
+    async def spec_import(
+        slot: Annotated[
+            str,
+            Field(description="Single-segment slot name; the skeleton is created if missing."),
+        ],
+        files: Annotated[
+            list[dict[str, str]],
+            Field(
+                description=(
+                    "Files to write, each {path, content}; paths under specs/ or .specify/."
+                )
+            ),
+        ],
+    ) -> dict[str, Any]:
+        """Import a file set into the slot; existing files not in the set are kept."""
+        refusal, resolved = _check_slot(slot)
+        if refusal is not None or resolved is None:
+            return refusal or {}
+        lock = slot_locks.setdefault(str(resolved), asyncio.Lock())
+        if lock.locked():
+            return {"error": "busy"}
+        async with lock:
+            result = await anyio.to_thread.run_sync(import_files, Path(root), slot, files, skeleton)
+        error = _slot_error(result, slot)
+        if error is not None:
+            return error
+        return {
+            "selected": slot,
+            "initialized": result.initialized,
+            "written": list(result.written),
+        }
 
     # Build the FastMCP streamable app once (creates the session manager),
     # then serve its raw ASGI handler at exactly /mcp so the path is not

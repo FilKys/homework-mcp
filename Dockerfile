@@ -9,9 +9,11 @@ RUN python -m pip install --no-cache-dir pytest ruff
 WORKDIR /app
 COPY pyproject.toml ./
 COPY src ./src
+COPY skeleton /opt/speckit-skeleton
 RUN python -m pip install --no-cache-dir .
 
 ENV WORK_ROOT=/work
+ENV SPECKIT_SKELETON=/opt/speckit-skeleton
 EXPOSE 8080
 
 CMD ["python", "-m", "specserver"]
