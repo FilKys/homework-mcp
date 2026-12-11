@@ -22,6 +22,7 @@ from starlette.applications import Starlette
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from specserver.calllog import logged_call_tool, logged_tool
 from specserver.health import health_payload
 from specserver.pack import pack_payload
 from specserver.paths import Outcome, resolve_project
@@ -114,6 +115,7 @@ def create_app(work_root: str | None = None) -> Starlette:
         return None, resolved
 
     @mcp.tool()
+    @logged_tool
     async def projects(
         project: str | None = None,
     ) -> dict[str, Any]:
@@ -121,6 +123,7 @@ def create_app(work_root: str | None = None) -> Starlette:
         return _resolve_payload(project, root)
 
     @mcp.tool()
+    @logged_tool
     async def spec_search(
         query: Annotated[
             str | None,
@@ -158,6 +161,7 @@ def create_app(work_root: str | None = None) -> Starlette:
         return await anyio.to_thread.run_sync(search_payload, query, kind, path, name)
 
     @mcp.tool()
+    @logged_tool
     async def story_pack(
         feature: Annotated[
             str,
@@ -223,6 +227,7 @@ def create_app(work_root: str | None = None) -> Starlette:
         )
 
     @mcp.tool()
+    @logged_tool
     async def next_tasks(
         feature: Annotated[
             str | None,
@@ -251,6 +256,7 @@ def create_app(work_root: str | None = None) -> Starlette:
         return await anyio.to_thread.run_sync(queue_payload, feature, path, name)
 
     @mcp.tool()
+    @logged_tool
     async def run_allowed(
         check: Annotated[
             str,
@@ -278,6 +284,7 @@ def create_app(work_root: str | None = None) -> Starlette:
         return await run_payload(check, path)
 
     @mcp.tool()
+    @logged_tool
     async def project_init(
         slot: Annotated[
             str,
@@ -303,6 +310,7 @@ def create_app(work_root: str | None = None) -> Starlette:
         return {"selected": slot, "initialized": True, "written": list(result.written)}
 
     @mcp.tool()
+    @logged_tool
     async def spec_import(
         slot: Annotated[
             str,
@@ -334,6 +342,14 @@ def create_app(work_root: str | None = None) -> Starlette:
             "initialized": result.initialized,
             "written": list(result.written),
         }
+
+    # FastMCP.__init__ registered its lowlevel `tools/call` handler bound to
+    # mcp.call_tool, and the lowlevel server keeps that captured bound method —
+    # so later attribute changes cannot intercept. Re-running the lowlevel
+    # call_tool decorator reassigns request_handlers[CallToolRequest] around a
+    # wrapper of mcp.call_tool, catching calls that never reach @logged_tool:
+    # pydantic argument-validation rejections and unknown tool names.
+    mcp._mcp_server.call_tool(validate_input=False)(logged_call_tool(mcp.call_tool))
 
     # Build the FastMCP streamable app once (creates the session manager),
     # then serve its raw ASGI handler at exactly /mcp so the path is not
