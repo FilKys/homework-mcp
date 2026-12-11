@@ -26,6 +26,7 @@ from specserver.health import health_payload
 from specserver.pack import pack_payload
 from specserver.paths import Outcome, resolve_project
 from specserver.queue import queue_payload
+from specserver.run import run_payload
 from specserver.search import search_payload
 from specserver.store import (
     InvalidSlotError,
@@ -248,6 +249,33 @@ def create_app(work_root: str | None = None) -> Starlette:
             return resolved
         name, path = resolved
         return await anyio.to_thread.run_sync(queue_payload, feature, path, name)
+
+    @mcp.tool()
+    async def run_allowed(
+        check: Annotated[
+            str,
+            Field(
+                description=(
+                    "Check name from the delivery catalog verbatim: 'pytest' or 'ruff check'. "
+                    "Required."
+                )
+            ),
+        ],
+        project: Annotated[
+            str | None,
+            Field(
+                description=(
+                    "Relative project path inside the work root, resolved like the `projects` tool."
+                )
+            ),
+        ] = None,
+    ) -> dict[str, Any]:
+        """Run a whitelisted check (pytest, ruff check) in the resolved project."""
+        resolved = _resolve_selection(project, root)
+        if isinstance(resolved, dict):
+            return resolved
+        _name, path = resolved
+        return await run_payload(check, path)
 
     @mcp.tool()
     async def project_init(
