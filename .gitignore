@@ -1,4 +1,5 @@
 .plans/
+work/
 .venv/
 __pycache__/
 *.py[cod]
